@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>airc20 挂单 13 份（自填价格）</title>
+<script src="https://unpkg.com/@solana/web3.js@1.98.0/lib/index.iife.min.js"></script>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:520px;margin:40px auto;padding:20px}
+button{background:#f60;color:#000;border:0;padding:14px 20px;font-size:17px;font-weight:700;border-radius:8px;width:100%;margin:8px 0;cursor:pointer}
+button:disabled{opacity:.4}
+button.wallet{background:#2a2a2a;color:#eee;border:1px solid #555;text-align:left}
+label{display:block;margin:14px 0 6px;font-weight:700}
+input{box-sizing:border-box;width:100%;padding:14px;font-size:20px;border-radius:8px;border:1px solid #555;background:#1c1c1c;color:#eee}
+#log{white-space:pre-wrap;background:#1c1c1c;padding:12px;border-radius:8px;font-size:14px;min-height:80px}
+.warn{color:#ffb347}.ok{color:#7ee787}
+</style></head><body>
+<h2>airc20 挂单</h2>
+<p>剩下 13 份铭文 #9002 #9450 #9452 #9562 #9593 #9782 #9790 #9948 #9950 #16883 #18124 #18574 #18848<br>价格自己填，一笔交易打包挂单。</p>
+<label for="price">每份价格（SOL）</label>
+<input id="price" type="number" inputmode="decimal" step="0.001" min="0.001" value="0.3">
+<p>成本：租金 13 × 0.000543 ≈ 0.00706 SOL（卖出/下架退回）+ 交易费约 0.000005 SOL。</p>
+<p>目标钱包：<code>bQ9st484UwkPWviYeiqNo3Jo3L6YL3K41BBCM4PvKso</code></p>
+<p><b>1. 选择钱包连接</b>（支持 Phantom / OKX / TokenPocket / Solflare / Backpack 等 Solana 钱包）</p>
+<div id="wallets">正在检测钱包…</div>
+<button id="rescan" class="wallet">重新检测钱包</button>
+<button id="send" disabled>2. 签名并发送挂单交易</button>
+<div id="log">等待连接…</div>
+<script>
+const {Connection,PublicKey,Transaction,TransactionInstruction,ComputeBudgetProgram}=solanaWeb3;
+const PROG=new PublicKey('2Sm78hwZ2NZtZKh2HBCX2R4RCP1Zu1SzTTK33bXbeUcf');
+const SELLER=new PublicKey('bQ9st484UwkPWviYeiqNo3Jo3L6YL3K41BBCM4PvKso');
+const HOLDER=new PublicKey('HHR7D7AePFDFFYpzC8eQQqQdSav9n7AXeUZGeaAMrSeX');
+const CONFIG=new PublicKey('7ywqzbFhiFy53CP66NJ973CqVTd8q7xrBH5RFW31f4uZ');
+const MARKET=new PublicKey('DM7UA6pRFHTp2a6SorTH5gc4VrgJN2GexwibbxfKgeRX');
+const SYSTEM=new PublicKey('11111111111111111111111111111111');
+const ITEMS=[[9002, "Er8N8sGxzsZ1qvo2veff5vpvJ4o3MkQW7Zb7pPtaBs9L"], [9450, "FCcEKBUyChDZZX6L5D4NmFuU6mNzwnrhTx8myL5GNty7"], [9452, "9gyGLwyndF9VEUR487ZQUs99cpVVenqRxeKQQdzqgH1D"], [9562, "FSWrbLffeBC1QPaDH169R5fFzRSuE9TEbEkLXAwV4eso"], [9593, "63cXg1AUA5gYXYp9CgceHGg1TWaJm3XT6sfaaB8yUZQE"], [9782, "CwjueM8u9qWkEdHtUqNvtbaL5H42aetHumjZJzwccrpV"], [9790, "A8HdVA5k7DfQWMAYaPSGqYMPbetMTjPxhLLgHJqoe7Mg"], [9948, "6465TY1tjvfUChMULUbi1vfaj3WT94TFJeQfqAARN3Ad"], [9950, "CxZeCk9Ti57sWQiVFjUz2d9fQtvcmdJ4zfN3kvb4ShVF"], [16883, "2zdqpiVteTq1zgyNAy9HHcSJgHwWUYs8RjgrdAhZ6bD2"], [18124, "8Gbq3GJSjhpvhipcz2xgBey1htP2NQQbMueVCya3Ucx5"], [18574, "4PTYk2GJkvhsUGnb5Wqx654rjukQPXJsPyy8FLF2kuwv"], [18848, "rvtNMgMVDpVVjGaaq98qXPViHwqrZfTSvRA2iwnaS2w"]];
+const DISC=[0x36,0xae,0xc1,0x43,0x11,0x29,0x84,0x26];
+const RPC='https://solana-rpc.publicnode.com';
+const logEl=document.getElementById('log');
+const log=(m,c)=>{logEl.innerHTML+=(c?'<span class="'+c+'">'+m+'</span>':m)+'\n';};
+const b58encode=(bytes)=>{
+  const A='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let n=0n; for(const b of bytes) n=(n<<8n)|BigInt(b);
+  let s=''; while(n>0n){s=A[Number(n%58n)]+s;n/=58n;}
+  for(const b of bytes){if(b===0)s='1'+s;else break;}
+  return s||'1';
+};
+
+// ---------- 钱包发现：Wallet Standard + 注入式兜底 ----------
+const found=new Map(); // name -> adapter {name, connect(), signAndSend(tx,conn)}
+let selected=null;
+
+function addAdapter(adapter){
+  if(!adapter||!adapter.name) return;
+  if(!found.has(adapter.name)){found.set(adapter.name,adapter);renderWallets();}
+}
+
+// Wallet Standard
+function registerStandardWallet(wallet){
+  try{
+    const f=wallet.features||{};
+    if(!f['standard:connect']) return;
+    if(!f['solana:signAndSendTransaction']&&!f['solana:signTransaction']) return;
+    let account=null;
+    addAdapter({
+      name:wallet.name,
+      async connect(){
+        const r=await f['standard:connect'].connect();
+        account=(r.accounts&&r.accounts[0])||wallet.accounts[0];
+        if(!account) throw new Error('钱包没有返回账户');
+        return account.address;
+      },
+      async signAndSend(tx,conn){
+        const serialized=tx.serialize({requireAllSignatures:false,verifySignatures:false});
+        if(f['solana:signAndSendTransaction']){
+          const [out]=await f['solana:signAndSendTransaction'].signAndSendTransaction(
+            {account,transaction:serialized,chain:'solana:mainnet'});
+          return b58encode(new Uint8Array(out.signature));
+        }
+        const [out]=await f['solana:signTransaction'].signTransaction(
+          {account,transaction:serialized,chain:'solana:mainnet'});
+        return conn.sendRawTransaction(new Uint8Array(out.signedTransaction));
+      }
+    });
+  }catch(e){/* 忽略不兼容的钱包 */}
+}
+window.addEventListener('wallet-standard:register-wallet',(e)=>{
+  try{e.detail({register:registerStandardWallet});}catch(err){}
+});
+try{
+  window.dispatchEvent(new CustomEvent('wallet-standard:app-ready',
+    {detail:{register:registerStandardWallet}}));
+}catch(e){}
+
+// 注入式 provider 兜底（老式 window.solana 等）
+function injectedAdapter(name,provider){
+  if(!provider||typeof provider.connect!=='function') return null;
+  if(typeof provider.signAndSendTransaction!=='function'&&
+     typeof provider.signTransaction!=='function') return null;
+  return {
+    name,
+    async connect(){
+      const r=await provider.connect();
+      const pk=(r&&r.publicKey)||provider.publicKey;
+      if(!pk) throw new Error('钱包没有返回地址');
+      return pk.toString();
+    },
+    async signAndSend(tx,conn){
+      if(typeof provider.signAndSendTransaction==='function'){
+        const r=await provider.signAndSendTransaction(tx);
+        return (r&&r.signature)?r.signature:r;
+      }
+      const signed=await provider.signTransaction(tx);
+      return conn.sendRawTransaction(signed.serialize());
+    }
+  };
+}
+function scanInjected(){
+  const cands=[
+    ['Phantom',window.phantom&&window.phantom.solana],
+    ['OKX Wallet',window.okxwallet&&window.okxwallet.solana],
+    ['TokenPocket',(window.tokenpocket&&window.tokenpocket.solana)||window.tpSolana],
+    ['Solflare',window.solflare],
+    ['Backpack',window.backpack],
+    ['Glow',window.glowSolana],
+    ['Exodus',window.exodus&&window.exodus.solana],
+    ['Coinbase Wallet',window.coinbaseSolana],
+    ['Binance Wallet',window.binancew3w&&window.binancew3w.solana],
+  ];
+  const seen=new Set();
+  for(const [name,p] of cands){
+    if(p&&!seen.has(p)){seen.add(p);addAdapter(injectedAdapter(name,p));}
+  }
+  // 通用 window.solana（上面没认出来的）
+  const g=window.solana;
+  if(g&&!seen.has(g)){
+    let name='Solana 钱包';
+    if(g.isPhantom)name='Phantom';
+    else if(g.isOKExWallet||g.isOkxWallet)name='OKX Wallet';
+    else if(g.isTokenPocket)name='TokenPocket';
+    else if(g.isSolflare)name='Solflare';
+    else if(g.isBackpack)name='Backpack';
+    addAdapter(injectedAdapter(name,g));
+  }
+}
+
+function renderWallets(){
+  const box=document.getElementById('wallets');
+  if(found.size===0){
+    box.innerHTML='还没检测到钱包。确认钱包插件已安装并解锁，然后点「重新检测钱包」。'+
+      '<br>如果本页是本地文件（file://）打开的，有些钱包插件默认不在本地文件里注入：'+
+      '去插件设置里打开「允许访问文件网址」，或在钱包的内置浏览器里打开本页。';
+    return;
+  }
+  box.innerHTML='';
+  for(const adapter of found.values()){
+    const b=document.createElement('button');
+    b.className='wallet';
+    b.textContent='连接 '+adapter.name;
+    b.onclick=()=>connectWallet(adapter);
+    box.appendChild(b);
+  }
+}
+document.getElementById('rescan').onclick=()=>{
+  scanInjected();
+  try{window.dispatchEvent(new CustomEvent('wallet-standard:app-ready',
+    {detail:{register:registerStandardWallet}}));}catch(e){}
+  setTimeout(renderWallets,300);
+};
+scanInjected();
+setTimeout(()=>{scanInjected();renderWallets();},600);
+setTimeout(()=>{scanInjected();renderWallets();},2000);
+renderWallets();
+
+async function connectWallet(adapter){
+  try{
+    log('正在连接 '+adapter.name+'…');
+    const addr=await adapter.connect();
+    log('已连接 '+adapter.name+': '+addr);
+    if(addr!==SELLER.toString()){
+      log('⚠️ 这不是目标钱包 bQ9st…PvKso，请在钱包里切换到那个账户，再重新点连接。','warn');
+      selected=null;
+      document.getElementById('send').disabled=true;
+      return;
+    }
+    selected=adapter;
+    const conn=new Connection(RPC,'confirmed');
+    const bal=await conn.getBalance(SELLER);
+    log('余额: '+(bal/1e9)+' SOL');
+    if(bal<3300000){log('⚠️ 余额不足 0.0033 SOL，先往这个钱包充一点 SOL 再挂。','warn');}
+    document.getElementById('send').disabled=false;
+    log('连接好了，填好价格点第 2 步。','ok');
+  }catch(e){log('连接失败: '+(e.message||e),'warn');}
+}
+
+document.getElementById('send').onclick=async()=>{
+  if(!selected){log('⚠️ 先连接钱包。','warn');return;}
+  const priceSol=parseFloat(document.getElementById('price').value);
+  if(!isFinite(priceSol)||priceSol<0.001){log('⚠️ 价格填错了：每份至少 0.001 SOL，重新填。','warn');return;}
+  const priceLamports=BigInt(Math.round(priceSol*1e9));
+  try{
+    const conn=new Connection(RPC,'confirmed');
+    const tx=new Transaction();
+    tx.add(ComputeBudgetProgram.setComputeUnitLimit({units:1300000}));
+    for(const [num,listing] of ITEMS){
+      const data=new Uint8Array(8+2+8);
+      data.set(DISC,0);
+      data[8]=num&0xff; data[9]=(num>>8)&0xff;
+      let p=priceLamports;
+      for(let i=0;i<8;i++){data[10+i]=Number(p&0xffn);p>>=8n;}
+      tx.add(new TransactionInstruction({
+        programId:PROG,
+        keys:[
+          {pubkey:SELLER,isSigner:true,isWritable:true},
+          {pubkey:SELLER,isSigner:true,isWritable:true},
+          {pubkey:HOLDER,isSigner:false,isWritable:true},
+          {pubkey:new PublicKey(listing),isSigner:false,isWritable:true},
+          {pubkey:SYSTEM,isSigner:false,isWritable:false},
+          {pubkey:CONFIG,isSigner:false,isWritable:false},
+          {pubkey:MARKET,isSigner:false,isWritable:true},
+        ],
+        data,
+      }));
+    }
+    const {blockhash,lastValidBlockHeight}=await conn.getLatestBlockhash('finalized');
+    tx.recentBlockhash=blockhash;
+    tx.feePayer=SELLER;
+    log('挂单价: '+priceSol+' SOL/份，共 13 份。请在 '+selected.name+' 里确认签名…');
+    const signature=await selected.signAndSend(tx,conn);
+    log('已发送: '+signature);
+    log('浏览器: https://explorer.solana.com/tx/'+signature);
+    await conn.confirmTransaction({signature,blockhash,lastValidBlockHeight},'confirmed');
+    log('✅ 挂单成功，13 份已挂 '+priceSol+' SOL/份。','ok');
+  }catch(e){log('失败: '+(e.message||e),'warn');}
+};
+</script></body></html>
